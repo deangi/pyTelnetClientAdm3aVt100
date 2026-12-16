@@ -1,0 +1,12 @@
+VT100 attributes with DEC line drawing
+
+
+    Bold                    Reverse                 Bold+reverse
+
+    ┌────┐                  ┌────┐                  ┌────┐
+    │    │                  │    │                  │    │
+    └────┘                  └────┘                  └────┘
+
+
+
+ASCII after reset: lqkx

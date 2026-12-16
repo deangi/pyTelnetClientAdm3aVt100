@@ -1,0 +1,17 @@
+VT100 attribute resets and cell overwrite
+
+
+
+Explicit SGR 0     Styled Normal
+
+Default SGR        Styled Normal
+
+Accumulate         BBUBUR Normal
+
+Reset then set     Bold underline
+
+Set then reset     Normal
+
+
+
+Overwrite          NLD

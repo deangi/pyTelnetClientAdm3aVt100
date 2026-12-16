@@ -1,0 +1,19 @@
+VT100 saved cursor attributes
+
+
+
+Saved reverse+under     RESTORED normal
+
+
+                        temporary normal
+
+
+
+Saved bold              BOLD normal
+
+
+                        temporary normal
+
+
+Underline on row 18
+       Underline after CUP

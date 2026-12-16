@@ -1,0 +1,17 @@
+VT100 attributes
+
+Style             Attributed sample             Normal control
+
+Normal            Aa09 pq_X                     Aa09 pq_X
+
+Bold              Aa09 pq_X                     Aa09 pq_X
+
+Underline         Aa09 pq_X                     Aa09 pq_X
+
+Blink             Aa09 pq_X                     Aa09 pq_X
+
+Reverse           Aa09 pq_X                     Aa09 pq_X
+
+Bold+under+rev    Aa09 pq_X                     Aa09 pq_X
+
+All four          Aa09 pq_X                     Aa09 pq_X

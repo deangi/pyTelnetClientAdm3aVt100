@@ -1,0 +1,11 @@
+VT100 attributes carried by scrolling
+
+
+
+HEADER normal
+INSERT normal
+two
+three
+four
+five
+FOOTER normal

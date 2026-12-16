@@ -7,7 +7,7 @@ Run:  python pyTelnetClient.py
 The escape-code semantics mirror the vZ80 console parser so the same
 mode switch ("vt100" | "adm3a") behaves identically on either end.
 
-Version 2.4, September 5, 2026
+Version 2.5, December 16, 2026
 Dean Gienger, May 13, 2026, with Claude
 """
 
@@ -25,8 +25,8 @@ try:
 except ImportError:
     serial = None
 
-APP_VERSION = "2.4"
-APP_RELEASE_DATE = "September 5, 2026"
+APP_VERSION = "2.5"
+APP_RELEASE_DATE = "December 16, 2026"
 APP_CONFIG_DIR = Path(os.environ.get("APPDATA", Path.home())) / "pyTelnetClient"
 CONNECTIONS_FILE = APP_CONFIG_DIR / "connections.json"
 
@@ -110,6 +110,9 @@ class TerminalEmulator:
     COLS = 80
     ROWS = 24
     SCROLLBACK_MAX = 1000
+    ATTR_BOLD = 1
+    ATTR_UNDERLINE = 2
+    ATTR_BLINK = 4
 
     MODE_VT100 = 0
     MODE_ADM3A = 1
@@ -162,8 +165,10 @@ class TerminalEmulator:
     def __init__(self):
         self.buf = [[' '] * self.COLS for _ in range(self.ROWS)]
         self.inverse = [[False] * self.COLS for _ in range(self.ROWS)]
+        self.attributes = [[0] * self.COLS for _ in range(self.ROWS)]
         # Lines scrolled off the top of the screen (oldest first).
         self.history = []  # list of (chars_row, inverse_row)
+        self.attribute_history = []  # aligned rendition rows, preserving line_at's API
         self.history_trimmed = 0  # rows dropped from front since last check
         self.cx = 0
         self.cy = 0
@@ -187,6 +192,9 @@ class TerminalEmulator:
         self.scroll_top = 0
         self.scroll_bottom = self.ROWS - 1
         self.current_inverse = False
+        self.current_attributes = 0
+        self.saved_inverse = False
+        self.saved_attributes = 0
         self.dirty = True
         self.answerback = self.default_answerback
 
@@ -218,6 +226,7 @@ class TerminalEmulator:
             for c in range(self.COLS):
                 self.buf[r][c] = ' '
                 self.inverse[r][c] = False
+                self.attributes[r][c] = 0
         self.cx = 0
         self.cy = 0
         self.vt100_pending_wrap = False
@@ -226,14 +235,17 @@ class TerminalEmulator:
     def clear_scrollback(self):
         """Drop all lines that have scrolled off the live 80x24 screen."""
         self.history.clear()
+        self.attribute_history.clear()
         self.history_trimmed = 0
         self.dirty = True
 
-    def _push_scrollback(self, chars, inv):
+    def _push_scrollback(self, chars, inv, attributes):
         """Save a line scrolled off the absolute top of the screen."""
         self.history.append((chars[:], inv[:]))
+        self.attribute_history.append(attributes[:])
         while len(self.history) > self.SCROLLBACK_MAX:
             self.history.pop(0)
+            self.attribute_history.pop(0)
             self.history_trimmed += 1
 
     def take_history_trimmed(self):
@@ -253,6 +265,16 @@ class TerminalEmulator:
             return self.buf[live], self.inverse[live]
         return [' '] * self.COLS, [False] * self.COLS
 
+    def attributes_at(self, abs_row):
+        """Return rendition flags for the same absolute row used by line_at."""
+        hist = len(self.history)
+        if 0 <= abs_row < hist:
+            return self.attribute_history[abs_row]
+        live = abs_row - hist
+        if 0 <= live < self.ROWS:
+            return self.attributes[live]
+        return [0] * self.COLS
+
     def total_rows(self):
         return len(self.history) + self.ROWS
 
@@ -268,13 +290,15 @@ class TerminalEmulator:
 
         # Lines leaving the absolute top of the screen enter scrollback.
         if top == 0:
-            self._push_scrollback(self.buf[0], self.inverse[0])
+            self._push_scrollback(self.buf[0], self.inverse[0], self.attributes[0])
 
         for r in range(top, bottom):
             self.buf[r] = self.buf[r + 1][:]
             self.inverse[r] = self.inverse[r + 1][:]
+            self.attributes[r] = self.attributes[r + 1][:]
         self.buf[bottom] = [' '] * self.COLS
         self.inverse[bottom] = [False] * self.COLS
+        self.attributes[bottom] = [0] * self.COLS
         self.dirty = True
 
     def scroll_down(self, top=None, bottom=None):
@@ -290,8 +314,10 @@ class TerminalEmulator:
         for r in range(bottom, top, -1):
             self.buf[r] = self.buf[r - 1][:]
             self.inverse[r] = self.inverse[r - 1][:]
+            self.attributes[r] = self.attributes[r - 1][:]
         self.buf[top] = [' '] * self.COLS
         self.inverse[top] = [False] * self.COLS
+        self.attributes[top] = [0] * self.COLS
         self.dirty = True
 
     def newline(self):
@@ -321,14 +347,17 @@ class TerminalEmulator:
             for c in range(self.cx, self.COLS):
                 self.buf[self.cy][c] = ' '
                 self.inverse[self.cy][c] = False
+                self.attributes[self.cy][c] = 0
         elif mode == 1:
             for c in range(0, self.cx + 1):
                 self.buf[self.cy][c] = ' '
                 self.inverse[self.cy][c] = False
+                self.attributes[self.cy][c] = 0
         elif mode == 2:
             for c in range(self.COLS):
                 self.buf[self.cy][c] = ' '
                 self.inverse[self.cy][c] = False
+                self.attributes[self.cy][c] = 0
         self.dirty = True
 
     def erase_in_display(self, mode):
@@ -337,23 +366,28 @@ class TerminalEmulator:
             for c in range(self.cx, self.COLS):
                 self.buf[self.cy][c] = ' '
                 self.inverse[self.cy][c] = False
+                self.attributes[self.cy][c] = 0
             for r in range(self.cy + 1, self.ROWS):
                 for c in range(self.COLS):
                     self.buf[r][c] = ' '
                     self.inverse[r][c] = False
+                    self.attributes[r][c] = 0
         elif mode == 1:
             for r in range(0, self.cy):
                 for c in range(self.COLS):
                     self.buf[r][c] = ' '
                     self.inverse[r][c] = False
+                    self.attributes[r][c] = 0
             for c in range(0, self.cx + 1):
                 self.buf[self.cy][c] = ' '
                 self.inverse[self.cy][c] = False
+                self.attributes[self.cy][c] = 0
         elif mode == 2:
             for r in range(self.ROWS):
                 for c in range(self.COLS):
                     self.buf[r][c] = ' '
                     self.inverse[r][c] = False
+                    self.attributes[r][c] = 0
         self.dirty = True
 
     # ---- byte stream entrypoint -------------------------------------------
@@ -466,6 +500,7 @@ class TerminalEmulator:
 
             self.buf[self.cy][self.cx] = self.translate_printable(b)
             self.inverse[self.cy][self.cx] = self.current_inverse
+            self.attributes[self.cy][self.cx] = self.current_attributes
             self.dirty = True
             if self.cx < self.COLS - 1:
                 self.cx += 1
@@ -542,11 +577,15 @@ class TerminalEmulator:
         if b == ord('7'):                                # DECSC
             self.saved_cx = self.cx
             self.saved_cy = self.cy
+            self.saved_inverse = self.current_inverse
+            self.saved_attributes = self.current_attributes
             self.pstate = self.PS_GROUND
             return
         if b == ord('8'):                                # DECRC
             self.cx = self.saved_cx
             self.cy = self.saved_cy
+            self.current_inverse = self.saved_inverse
+            self.current_attributes = self.saved_attributes
             self.pstate = self.PS_GROUND
             return
 
@@ -673,6 +712,13 @@ class TerminalEmulator:
         for param in params:
             if param == 0:
                 self.current_inverse = False
+                self.current_attributes = 0
+            elif param == 1:
+                self.current_attributes |= self.ATTR_BOLD
+            elif param == 4:
+                self.current_attributes |= self.ATTR_UNDERLINE
+            elif param == 5:
+                self.current_attributes |= self.ATTR_BLINK
             elif param == 7:
                 self.current_inverse = True
             elif param == 27:
@@ -955,6 +1001,8 @@ class TerminalApp:
         self.capture_active = False
         self.capture_chunks = []
         self.status_escape_buffer = bytearray()
+        self._text_blink_on = True
+        self._visible_blink = False
 
         self._build_ui()
         self._schedule_refresh()
@@ -1006,7 +1054,11 @@ class TerminalApp:
         cw_total = self.cell_w * TerminalEmulator.COLS
         ch_total = self.cell_h * TerminalEmulator.ROWS
 
+        # Intensity changes preserve the fixed-width character grid.
+        self.underline_mono = self.mono.copy()
+        self.underline_mono.configure(underline=True)
         self.fg = "#E6E6E6"
+        self.bright_fg = "#FFFFFF"
         self.bg = "#000000"
         self.cursor_color = "#33FF33"
         self.selection_fg = "#FFFFFF"
@@ -1917,23 +1969,39 @@ class TerminalApp:
         items = self.cell_items
         bg_items = self.cell_bg_items
         view_top = self._view_top()
+        self._visible_blink = False
         for r in range(TerminalEmulator.ROWS):
             abs_row = view_top + r
             row, inverse_row = self.term.line_at(abs_row)
+            attributes = self.term.attributes_at(abs_row)
             row_items = items[r]
             row_bg_items = bg_items[r]
             for c in range(TerminalEmulator.COLS):
-                if self._cell_is_selected(abs_row, c):
+                flags = attributes[c]
+                self._visible_blink |= bool(flags & self.term.ATTR_BLINK)
+                selected = self._cell_is_selected(abs_row, c)
+                hidden = (
+                    bool(flags & self.term.ATTR_BLINK)
+                    and not self._text_blink_on
+                    and not selected
+                )
+                if selected:
                     text_fill = self.selection_fg
                     bg_fill = self.selection_bg
-                elif inverse_row[c]:
-                    text_fill = self.bg
-                    bg_fill = self.fg
                 else:
-                    text_fill = self.fg
+                    text_fill = self.bright_fg if flags & self.term.ATTR_BOLD else self.fg
                     bg_fill = self.bg
+                    if inverse_row[c]:
+                        text_fill, bg_fill = bg_fill, text_fill
+                    if hidden:
+                        text_fill = bg_fill
+                cell_font = (
+                    self.underline_mono
+                    if flags & self.term.ATTR_UNDERLINE and not hidden
+                    else self.mono
+                )
                 cfg(row_bg_items[c], fill=bg_fill, outline=bg_fill)
-                cfg(row_items[c], text=row[c], fill=text_fill)
+                cfg(row_items[c], text=row[c], fill=text_fill, font=cell_font)
 
     def _update_cursor(self):
         # Cursor tracks the live screen; hide it while viewing scrollback.
@@ -1951,6 +2019,9 @@ class TerminalApp:
 
     def _schedule_blink(self):
         self._cursor_blink_on = not self._cursor_blink_on
+        self._text_blink_on = not self._text_blink_on
+        if self._visible_blink:
+            self.term.dirty = True
         color = self.cursor_color if self._cursor_blink_on else ""
         self.canvas.itemconfig(self.cursor_item, outline=color)
         self.root.after(500, self._schedule_blink)
